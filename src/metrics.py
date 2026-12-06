@@ -29,3 +29,9 @@ def fit_error(X: Matrix, K: Index, iters: int = 200) -> float:
     """||X - X[:, K] H||_F / ||X||_F with H in the capped simplex."""
     W = X[:, K]
     return float(np.linalg.norm(X - W @ solve_h(X, W, iters)) / np.linalg.norm(X))
+
+
+def logvol(X: Matrix, K: Index) -> float:
+    """log of the r-dimensional volume of the parallelotope spanned by X[:, K]."""
+    A = X[:, K]
+    return float(0.5 * np.linalg.slogdet(A.T @ A)[1])

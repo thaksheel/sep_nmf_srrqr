@@ -2,6 +2,9 @@
 
 Port of Dirk Toewe's srrqr_l2r (2019), stopped at a target rank r with a tunable threshold f.
 """
+
+from __future__ import annotations
+
 import numpy as np
 import numpy.linalg as la
 
@@ -9,9 +12,22 @@ from .core import Index, Matrix
 
 
 def strong_rrqr(
-    M: Matrix, r: int | None = None, f: float = 1.01, max_swaps: int = 10_000
+    M: Matrix,
+    r: int | None = None,
+    f: float = 1.01,
+    max_swaps: int = 10_000,
+    swap_at: str = "all",
+    pick: str = "best",
+    rng: np.random.Generator | None = None,
+    trace: list | None = None,
 ) -> tuple[Matrix, Matrix, Index, int, int]:
-    """Returns Q, R, P, rank, n_swaps with M[:, P] = Q @ R; the selected columns are P[:r]."""
+    """Returns Q, R, P, rank, n_swaps with M[:, P] = Q @ R; the selected columns are P[:r].
+
+    swap_at: "all" swaps at every rank k <= r (Gu-Eisenstat), "final" only at k = r.
+    pick:    "best" largest volume ratio, "first" first column with a ratio > f,
+             "random" uniform among all swaps with a ratio > f.
+    trace:   if a list is given, one dict per swap is appended (k, ratio, logvol, col_in, col_out).
+    """
     if not f >= 1:
         raise ValueError("f must be >= 1")
     M = np.array(M, dtype=np.float64, copy=True)
@@ -77,13 +93,34 @@ def strong_rrqr(
 
             # ratio[i, j] = |det A after swapping column i with column k + j| / |det A|
             ratio = np.hypot(AB[:k, k:], la.norm(AB[:k, :k], axis=1, keepdims=True) * v)
-            i, j = np.unravel_index(ratio.argmax(), ratio.shape)
-            if not ratio[i, j] > f or n_swaps >= max_swaps:
+            good = ratio > f
+            if not good.any() or n_swaps >= max_swaps or (swap_at == "final" and k < K):
                 if la.norm(v) <= ztol:
                     rank, k = k, K
                 break
+            if pick == "first":
+                j = int(np.argmax(good.any(axis=0)))
+                i = int(np.argmax(ratio[:, j]))
+            elif pick == "random":
+                i, j = np.unravel_index(
+                    (rng or np.random.default_rng()).choice(np.flatnonzero(good)),
+                    ratio.shape,
+                )
+            else:
+                i, j = np.unravel_index(ratio.argmax(), ratio.shape)
 
             j += k
+            if trace is not None:
+                logvol = float(np.sum(np.log(np.abs(np.diag(R)[:k]))))
+                trace.append(
+                    {
+                        "k": k,
+                        "ratio": float(ratio[i, j - k]),
+                        "logvol": logvol + float(np.log(ratio[i, j - k])),
+                        "col_in": int(P[j]),
+                        "col_out": int(P[i]),
+                    }
+                )
             R[:, i : k - 1], R[:, k - 1] = R[:, i + 1 : k].copy(), R[:, i].copy()
             P[i : k - 1], P[k - 1] = P[i + 1 : k].copy(), P[i]
             AB[i : k - 1], AB[k - 1] = AB[i + 1 : k].copy(), AB[i].copy()

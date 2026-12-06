@@ -50,3 +50,31 @@ def book_experiments(
             seed,
         ),
     ]
+
+
+def conditioning_experiments(
+    conds: tuple[float, ...] = (0, 1, 2, 3, 4, 6, 8),
+    mixings: tuple[str, ...] = ("dirichlet", "middle"),
+    levels: int = 20,
+    trials: int = 10,
+    seed: int = 2020,
+    m: int = 40,
+    r: int = 20,
+) -> list[ExperimentConfig]:
+    """One experiment per (mixing, kappa(W) = 10**cond), each over a wide log noise grid."""
+    short = {"dirichlet": "dd", "middle": "mp"}
+    deltas = np.logspace(-8, np.log10(2), levels)
+    return [
+        ExperimentConfig(
+            f"{short[mix]}_k{cond:g}",
+            f"{mix.capitalize()}, kappa(W) = 1e{cond:g}",
+            SyntheticConfig(
+                m=m, r=r, n=200, mixing=mix, ill_conditioned=True, cond=cond, theta=0.5
+            ),
+            deltas,
+            trials,
+            seed,
+        )
+        for mix in mixings
+        for cond in conds
+    ]
