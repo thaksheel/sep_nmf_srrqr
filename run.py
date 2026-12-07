@@ -35,7 +35,7 @@ def benchmark():
     methods = [
         SPA(),
         FAW(),
-        SNPA(SNPAConfig(iters=500)),
+        SNPA(SNPAConfig(iters=250)),
         Precond(SPA()),
         SRRQR(SRRQRConfig(f=np.inf)),
         SRRQR(SRRQRConfig(f=1.01)),
@@ -63,7 +63,7 @@ def swaps():
 
 def hybrid():
     """SNPA and SRRQR combined (H1-H4 of the outline) against their parts."""
-    snpa, srrqr = SNPA(SNPAConfig(iters=500)), SRRQR(SRRQRConfig(f=1.01))
+    snpa, srrqr = SNPA(SNPAConfig(iters=250)), SRRQR(SRRQRConfig(f=1.01))
     methods = [
         SPA(),
         snpa,

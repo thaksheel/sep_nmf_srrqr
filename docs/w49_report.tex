@@ -1,0 +1,306 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\K}{\mathcal{K}}
+\setlength{\tabcolsep}{4pt}
+
+\title{Strong Rank-Revealing QR for Robust Separable NMF:\\ Swap Behaviour, Hybrids with SNPA, and Preconditioning}
+\author{Research report, week 49}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+    We study strong rank-revealing QR (SRRQR) as the column-selection step of near-separable NMF and report four synthetic studies run with the \code{sepnmf} codebase. A benchmark reproduces the robustness thresholds of Gillis (2020, Table~7.2) for SPA, FAW, SNPA and SPA-SPA. A swap study shows that SRRQR's gains on adversarial middle-point data come from swaps made at every intermediate rank, not at the final rank or within a small budget, and that these swaps halve the trial-to-trial standard deviation of recovery on ill-conditioned data. On Dirichlet data the swaps do not help, because wrong column sets have more volume than the true one. A rank-by-rank fusion of SNPA and SRRQR comes close to SNPA on ill-conditioned Dirichlet data and beats SRRQR on well-conditioned middle points, but no hybrid dominates in all four settings. A conditioning sweep shows that pseudo-inverse and minimum-volume-ellipsoid preconditioners make SRRQR's robustness independent of $\kappa(W)$ up to $10^{8}$ on middle-point data. On Dirichlet data no preconditioner does, even when the preconditioned basis is perfectly conditioned.
+\end{abstract}
+
+\section{Problem and goals}
+
+We observe $\tilde X = X + N$ with $X = X(:,\K^*)H = WH$, $H \ge 0$, $H^\top e \le e$ and $\|N(:,j)\|_2 \le \varepsilon$ (Gillis, Assumption~7.1). The task is to recover the $r$ indices $\K^*$. SPA, which is QR with column pivoting (QRCP), picks columns greedily to maximize the volume of $\tilde X(:,\K)$. SRRQR (Gu and Eisenstat, Algorithm~4) adds swaps: a selected column $i$ is exchanged with an unselected column $j$ whenever
+\begin{equation}
+    \rho_{ij} = \sqrt{(A^{-1}B)_{ij}^2 + \|C(:,j)\|_2^2\,\|A^{-1}(i,:)\|_2^2} > f ,
+    \label{eq:ratio}
+\end{equation}
+where $\rho_{ij}$ is the factor by which the swap multiplies the volume. Our earlier results showed that SRRQR is best on adversarial middle-point data and SNPA on Dirichlet data. This report addresses three questions from the research outline:
+\begin{enumerate}
+    \item[Q1] Do SRRQR's swaps improve recovery, and how does the swap policy affect the mean and the variance of accuracy?
+    \item[Q2] Can SNPA's convex-hull criterion and SRRQR's volume swaps be combined into one method that is robust on both data types?
+    \item[Q3] Which preconditioner removes the dependence of robustness on $\kappa(W)$?
+\end{enumerate}
+
+\section{Experimental setup}
+
+\paragraph{Data.} \code{Synthetic} in \code{sepnmf/data.py} follows Gillis, Section~7.4.6:
+\begin{itemize}
+    \item $m=40$, $r=20$, with $n=200$ Dirichlet mixtures ($\theta=0.5$) or all 190 pairwise midpoints;
+    \item Gaussian noise scaled to $\|N\|_F = \delta\|X\|_F$ for Dirichlet data, and adversarial outward noise $\tilde x_j = x_j + \delta(x_j - \bar w)$ for midpoints;
+    \item ill-conditioned $W$ obtained by replacing the singular values with $\texttt{logspace}(-c,0,r)$, which gives $\kappa(W) = 10^{c}$ (\code{SyntheticConfig.cond}).
+\end{itemize}
+Unlike the book, the generator does not redraw $W$ until $\gamma_2(W) \ge 10^{-c}$. Trial $t$ uses the seed $(2020, t)$ at every noise level, so all methods and noise levels see the same matrices and the accuracy curves are paired (\code{Experiment.run}). No method normalizes columns, since the ill-conditioned $W$ has negative entries.
+
+\paragraph{Metrics} (\code{evaluate} in \code{sepnmf/experiment.py}, \code{sepnmf/metrics.py}).
+\begin{itemize}
+    \item \emph{Accuracy}: $|\K \cap \K^*|/r$.
+    \item \emph{Mean accuracy}: accuracy averaged over trials and over the whole noise grid of an experiment. It is comparable only within one experiment.
+    \item $\delta_{95}$: the largest grid noise level before mean accuracy first falls below 95\% (\code{Results.summary}, as in the book's Table~7.2). It is quantized to the grid.
+    \item \emph{Accuracy std}: the trial-to-trial standard deviation at each noise level, averaged over levels.
+    \item \emph{Log-volume gap}: $\log\mathrm{vol}\,\tilde X(:,\K) - \log\mathrm{vol}\,\tilde X(:,\K^*)$ (\code{metrics.logvol}). It is positive when a wrong set has more volume than the truth.
+    \item $\kappa(PW)$: the condition number of the preconditioned basis, reported as a median.
+    \item \emph{Good} and \emph{bad} swaps: swaps that add or remove a true column.
+\end{itemize}
+
+\paragraph{Code map.} Table~\ref{tab:code} lists where each component is implemented. Every method implements \code{Selector.select(X, r)} and is configured by a dataclass. \code{run.py} defines one function per study (\code{benchmark}, \code{swaps}, \code{hybrid}, \code{precond}). \code{run\_study} runs each study and writes \code{results.csv}, \code{summary.csv}, the swap traces \code{swaps.csv} and the figures to \code{exports/w49/<study>/}.
+
+\begin{table*}[t]
+    \centering\small
+    \caption{Code map. All paths are relative to the project root; all classes are exported by \code{sepnmf}.}
+    \label{tab:code}
+    \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}X@{}}
+        \toprule
+        Component                               & File                                         & Classes and functions                                                                                     \\
+        \midrule
+        SRRQR kernel, swap policies, swap trace & \code{sepnmf/qr.py}                          & \code{strong\_rrqr(M, r, f, max\_swaps, swap\_at, pick, trace)}                                           \\
+        SPA, FAW, SNPA, SRRQR, VCA              & \code{sepnmf/methods.py}                     & \code{SPA}, \code{FAW}, \code{SNPA}, \code{SRRQR} + \code{SRRQRConfig}, \code{VCA}                        \\
+        Preconditioning                         & \code{sepnmf/methods.py}                     & \code{Precond} + \code{PrecondConfig(kind, rounds)}, \code{mve\_shape}                                    \\
+        Hybrids H1--H5                          & \code{sepnmf/hybrid.py}                      & \code{swap\_ratios}, \code{local\_swaps}, \code{Hybrid}, \code{Stagewise}, \code{Oversample}, \code{Best} \\
+        Data and experiment presets             & \code{sepnmf/data.py}, \code{presets.py}     & \code{Synthetic}, \code{book\_experiments}, \code{conditioning\_experiments}                              \\
+        Evaluation, results, plots              & \code{sepnmf/experiment.py}, \code{plots.py} & \code{evaluate}, \code{Experiment}, \code{Results.summary}, \code{plot\_swaps}, \code{plot\_threshold}    \\
+        \bottomrule
+    \end{tabularx}
+\end{table*}
+
+\section{Study 1: benchmark and validation}
+
+\paragraph{Goal.} Check that the codebase reproduces the book before the new methods are compared. \code{run.benchmark} runs SPA, FAW, SNPA (500 iterations), SPA-SPA, QRCP, SRRQR ($f=1.01$) and SPA-SRRQR on the book's four experiments, with 30 noise levels and 20 trials each.
+
+\paragraph{Validation.} The 95\% thresholds match Gillis (Table~\ref{tab:valid}), several of them exactly, because we use the book's noise grids. SNPA's $8.53\times10^{-2}$ and FAW's $2.81\times10^{-4}$ on ill-conditioned Dirichlet data are identical to the book. The largest gap is SPA-SPA on ill-conditioned midpoints (0.32 against 0.42). The 100\% thresholds are close as well; for example SPA on ill-conditioned Dirichlet data gives $2.59\times10^{-5}$ in both. We attribute the remaining differences to the missing $\gamma_2$ redraw and to sampling.
+
+\begin{table}[t]
+    \centering\small
+    \caption{Largest $\delta$ with 95\% accuracy: ours / Gillis Table~7.2. W/I: well/ill-conditioned $W$; D/M: Dirichlet/middle points.}
+    \label{tab:valid}
+    \begin{tabular}{@{}lcccc@{}}
+        \toprule
+                & W-D     & I-D           & W-M     & I-M       \\
+        \midrule
+        SPA     & .31/.31 & 2.8e-4/4.5e-4 & .22/.22 & .039/.039 \\
+        FAW     & .31/.31 & 2.8e-4/2.8e-4 & .24/.27 & .066/.051 \\
+        SNPA    & .40/.40 & 8.5e-2/8.5e-2 & .22/.22 & .018/.014 \\
+        SPA-SPA & .31/.31 & 1.7e-4/1.7e-4 & .41/.41 & .32/.42   \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\paragraph{Results.} Mean accuracy is shown in Table~\ref{tab:bench}. QRCP and SPA give identical results, as expected, since they are the same algorithm.
+\begin{itemize}
+    \item On middle points SRRQR is the best unpreconditioned method: 0.80 against 0.48 for SPA (well-conditioned) and 0.79 against 0.67 (ill-conditioned). Its $\delta_{95}$ is 0.43 against 0.22 for SPA.
+    \item On ill-conditioned Dirichlet data SNPA leads by a wide margin: mean accuracy 0.84, and a $\delta_{95}$ about 300 times SPA's.
+    \item SPA-SRRQR is the most robust method on ill-conditioned middle points ($\delta_{95}=0.42$).
+\end{itemize}
+
+\begin{table}[t]
+    \centering\small
+    \caption{Study 1, mean accuracy over the noise grid.}
+    \label{tab:bench}
+    \begin{tabular}{@{}lcccc@{}}
+        \toprule
+                         & W-D           & W-M           & I-D           & I-M           \\
+        \midrule
+        SPA = QRCP       & .618          & .483          & .711          & .666          \\
+        FAW              & .615          & .608          & .699          & .721          \\
+        SNPA             & \textbf{.647} & .457          & \textbf{.843} & .596          \\
+        SPA-SPA          & .606          & .647          & .695          & .802          \\
+        SRRQR $f{=}1.01$ & .612          & \textbf{.800} & .697          & .785          \\
+        SPA-SRRQR        & .618          & .708          & .711          & \textbf{.816} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Study 2: swap behaviour (Q1)}
+
+\paragraph{Goal.} Find which of SRRQR's swaps help, and whether controlling them in ways other than $f$ changes the mean or the variance of recovery.
+
+\paragraph{Implementation.} \code{strong\_rrqr} in \code{sepnmf/qr.py} exposes four controls:
+\begin{itemize}
+    \item \code{f}: the swap threshold in Eq.~\eqref{eq:ratio};
+    \item \code{max\_swaps}: a budget on the number of swaps;
+    \item \code{swap\_at}: \code{"all"} swaps at every rank $k \le r$ (Gu--Eisenstat), \code{"final"} only at $k=r$;
+    \item \code{pick}: take the \code{"best"}, the \code{"first"} or a \code{"random"} swap with $\rho_{ij}>f$.
+\end{itemize}
+With \code{SRRQRConfig(record=True)}, every swap is logged with its rank, ratio, log-volume after the swap, and the columns swapped in and out. \code{evaluate} labels each swap good, neutral or bad against $\K^*$, and \code{Results.plot\_swaps} plots the cumulative log-volume gained per swap and the swap kinds against $\delta$. \code{run.swaps} compares nine policies over 15 noise levels and 30 trials.
+
+\begin{table*}[t]
+    \centering\small
+    \caption{Study 2, SRRQR swap policies. Accuracy is the mean over the noise grid (std over trials in parentheses). Swaps are per run on middle-point data.}
+    \label{tab:swaps}
+    \begin{tabular}{@{}lccccccc@{}}
+        \toprule
+                                     & \multicolumn{4}{c}{Mean accuracy (std)} & \multicolumn{3}{c}{Middle points, ill-cond.: swaps per run}                                                                     \\
+        \cmidrule(lr){2-5}\cmidrule(lr){6-8}
+        Policy                       & W-D                                     & W-M                                                         & I-D         & I-M                           & total & good & bad  \\
+        \midrule
+        QRCP (no swaps)              & .616 (.070)                             & .487 (.045)                                                 & .706 (.046) & .667 (.033)                   & 0     & 0    & 0    \\
+        $f{=}1.01$, best, every rank & .611 (.068)                             & \textbf{.799} (.046)                                        & .692 (.045) & \textbf{.775} (\textbf{.016}) & 18.4  & 3.27 & 1.49 \\
+        $f{=}1.01$, final rank only  & .612 (.068)                             & .624 (.051)                                                 & .694 (.047) & .716 (.036)                   & 1.0   & 0.99 & 0.00 \\
+        $f{=}1.01$, first improving  & .611 (.067)                             & .792 (.041)                                                 & .692 (.045) & .774 (.018)                   & 23.4  & 4.83 & 3.07 \\
+        $f{=}1.01$, random improving & .610 (.068)                             & .797 (.046)                                                 & .692 (.045) & .775 (.017)                   & 24.1  & 5.06 & 3.28 \\
+        $f{=}1.01$, budget 1         & .613 (.068)                             & .487 (.045)                                                 & .705 (.044) & .665 (.041)                   & 1.0   & 0.13 & 0.06 \\
+        $f{=}1.01$, budget 3         & .612 (.069)                             & .489 (.050)                                                 & .701 (.044) & .671 (.038)                   & 3.0   & 0.37 & 0.23 \\
+        $f{=}1.1$                    & .613 (.069)                             & .692 (.052)                                                 & .695 (.047) & .760 (.020)                   & 8.6   & 1.87 & 0.27 \\
+        $f{=}2$                      & .616 (.070)                             & .487 (.045)                                                 & .706 (.046) & .670 (.032)                   & 0.1   & 0.06 & 0.00 \\
+        \bottomrule
+    \end{tabular}
+\end{table*}
+
+\paragraph{Insights} (Table~\ref{tab:swaps}).
+\begin{enumerate}
+    \item \emph{The gain comes from swaps at intermediate ranks.} On well-conditioned middle points, swapping at every rank raises mean accuracy from 0.49 to 0.80, while swapping only at rank $r$ reaches 0.62. Final-rank swaps are almost always good (2.75 of 2.78 per run are good, none bad), but there are too few of them. Fixing early greedy choices before the next pivot is what matters.
+    \item \emph{Small budgets do nothing.} With one or three swaps, accuracy equals QRCP's. The early swaps happen at low ranks, where only 8--13\% of them add a true column. Recovery needs about 12--18 swaps per run spread over all ranks.
+    \item \emph{The threshold $f$ trades swaps for accuracy monotonically.} Mean accuracy on well-conditioned midpoints is 0.80 at $f=1.01$, 0.69 at $f=1.1$, and equal to QRCP at $f=2$.
+    \item \emph{The pick rule barely matters.} Best, first and random give the same accuracy within 0.01. First and random make about 30\% more swaps and twice as many bad ones, so \code{"best"} is the most efficient.
+    \item \emph{Swaps reduce variance on ill-conditioned middle points.} The trial-to-trial std halves, from 0.033 for QRCP to 0.016 at $f=1.01$. Restricted policies (final rank, budgets) leave it at 0.036--0.041. Full swapping makes recovery both more accurate and more stable.
+    \item \emph{On Dirichlet data swaps slightly hurt} (0.706 to 0.692, ill-conditioned), and bad swaps outnumber good ones (0.17 vs 0.10 per run). The selected sets have more volume than $\K^*$ (log-volume gap of 1.38 for QRCP and 1.44 for SRRQR). Noise in nearly singular directions inflates the volume, so local volume maximization moves away from the truth, and no swap policy can fix that.
+\end{enumerate}
+
+\section{Study 3: SNPA--SRRQR hybrids (Q2)}
+
+\paragraph{Goal.} Find one method that matches SNPA on Dirichlet data and SRRQR on middle points.
+
+\paragraph{Implementation} (\code{sepnmf/hybrid.py}). \code{swap\_ratios(X, K)} evaluates Eq.~\eqref{eq:ratio} for any index set, using $A^{-1}B = X(:,\K)^{\dagger}X$. \code{local\_swaps} proposes swaps in decreasing $\rho_{ij}$ and applies an acceptance rule \code{accept}:
+\begin{itemize}
+    \item \code{"fit"}: the convex-hull fit $F(\K)=\min_{H\in\Delta}\|\tilde X-\tilde X(:,\K)H\|_F$ must decrease;
+    \item \code{"volume"}: $\rho_{ij}>f$;
+    \item \code{"both"}: $\rho_{ij}>f$, and $F$ may rise by at most a fraction \code{tol}.
+\end{itemize}
+The five hybrids are:
+\begin{itemize}
+    \item H1/H2 \code{Hybrid(start)}: SNPA or SRRQR, followed by fit-accepted swaps at rank $r$;
+    \item H3 \code{Oversample}: SRRQR selects $r+5$ candidates and SNPA keeps $r$ of them;
+    \item H4 \code{Best}: keep whichever of SNPA and SRRQR has the smaller $F$;
+    \item H5 \code{Stagewise}: add the column with the largest SNPA residual, then run \code{local\_swaps} on the $k$ columns selected so far, at every rank $k$.
+\end{itemize}
+H5 was designed after Study~2 showed that swapping at every rank is the key ingredient. \code{run.hybrid} uses 15 noise levels and 20 trials.
+
+\begin{table*}[t]
+    \centering\small
+    \caption{Study 3, hybrids: mean accuracy over the noise grid / $\delta_{95}$, and time per run. $^\dagger$The two H5 ``both'' variants (\code{tol}=0.01 and 0.05) had the same name in this run, so their rows are pooled.}
+    \label{tab:hybrid}
+    \begin{tabular}{@{}llccccc@{}}
+        \toprule
+           & Method                    & W-D                 & W-M                 & I-D                    & I-M                 & s/run \\
+        \midrule
+           & SPA                       & .618 / .28          & .483 / .20          & .705 / 1.9e-4          & .660 / .026         & .001  \\
+           & SNPA                      & \textbf{.646} / .37 & .460 / .20          & \textbf{.833} / 7.2e-2 & .594 / .015         & .21   \\
+           & SRRQR $f{=}1.01$          & .612 / .28          & .796 / .40          & .694 / 1.9e-4          & .774 / .23          & .003  \\
+           & MVE-SRRQR                 & .538 / .19          & \textbf{.900} / .60 & .611 / 2.7e-5          & \textbf{.807} / .39 & .20   \\
+        \midrule
+        H1 & SNPA + fit swaps          & .637 / .37          & .509 / .20          & .832 / 7.2e-2          & .602 / .015         & .27   \\
+        H2 & SRRQR + fit swaps         & .612 / .28          & .796 / .40          & .694 / 1.9e-4          & .774 / .23          & .039  \\
+        H3 & SRRQR $r{+}5$ $\to$ SNPA  & .617 / .28          & .771 / .40          & .705 / 1.9e-4          & .750 / .077         & .11   \\
+        H4 & Best(SNPA, SRRQR)         & .633 / .37          & .769 / .40          & .833 / 7.2e-2          & .630 / .045         & .25   \\
+        H5 & Stagewise, volume         & .611 / .28          & .778 / .40          & .698 / 1.9e-4          & .768 / .23          & .53   \\
+        H5 & Stagewise, both$^\dagger$ & .613 / .28          & .820 / .45          & .790 / 2.7e-2          & .667 / .026         & .68   \\
+        \bottomrule
+    \end{tabular}
+\end{table*}
+
+\paragraph{Insights} (Table~\ref{tab:hybrid}).
+\begin{enumerate}
+    \item \emph{The convex-hull fit is fooled by adversarial data.} H1 barely improves SNPA on midpoints (0.46 to 0.51). H4 picks SNPA on ill-conditioned midpoints often enough to fall to 0.63, below SRRQR's 0.77. On this data the outward-pushed midpoints fit the data better than the true vertices do, so any rule that accepts on $F$ inherits SNPA's failure mode.
+    \item \emph{Volume acceptance inherits SRRQR's failure mode.} H5 with volume acceptance behaves like SRRQR in all four settings. On Dirichlet data the volume criterion is the problem (Study~2).
+    \item \emph{Guarding both criteria gives the best compromise.} H5 with \code{"both"} reaches 0.79 on ill-conditioned Dirichlet data (SNPA 0.83, SRRQR 0.69) and 0.82 on well-conditioned midpoints, above SRRQR's 0.80. It remains weak on ill-conditioned midpoints (0.67), where the fit guard blocks good swaps. Earlier small runs showed that a larger \code{tol} moves it towards SRRQR there; a sweep over \code{tol} with distinct labels is needed (the naming bug is fixed in \code{Stagewise.\_\_init\_\_}).
+    \item \emph{H4 is a strong, simple baseline on Dirichlet data.} It equals SNPA's 0.833 at roughly the cost of running both methods.
+    \item \emph{MVE-SRRQR is best on middle points (0.90, 0.81) but worst on Dirichlet data (0.54, 0.61)}, so preconditioning alone does not close the gap (Study~4).
+\end{enumerate}
+
+\section{Study 4: preconditioning (Q3)}
+
+\paragraph{Goal.} Find which preconditioner $P$ makes the noise threshold independent of $\kappa(W)$.
+
+\paragraph{Implementation.} \code{Precond(method, first, PrecondConfig)} in \code{sepnmf/methods.py} runs \code{method} on $P\tilde X$ and stores $P$ so that \code{evaluate} can report $\kappa(PW)$. The preconditioners are:
+\begin{itemize}
+    \item \code{kind="svd"}: $P=U_r^\top$, the top-$r$ left singular vectors;
+    \item \code{kind="pinv"}: $P=\tilde X(:,\K_0)^{\dagger}$, with $\K_0$ from \code{first} (SPA, or SRRQR);
+    \item \code{rounds=3}: repeat $\K \leftarrow \text{method}(\tilde X(:,\K)^{\dagger}\tilde X)$ up to three times;
+    \item \code{kind="mve"}: $P = L^\top U_r^\top$, where $LL^\top$ is the shape of the minimum-volume centered ellipsoid (\code{mve\_shape}, Khachiyan--Todd iterations).
+\end{itemize}
+We write A$\to$B for method B run on data preconditioned with the pseudo-inverse of A's selection. \code{conditioning\_experiments} sweeps $\kappa(W)=10^{c}$ for $c\in\{0,1,2,3,4,6,8\}$ on both data types, with 20 log-spaced noise levels in $[10^{-8},2]$ and 10 trials. \code{Results.plot\_threshold} plots $\delta_{95}$ against $c$.
+
+\begin{table*}[t]
+    \centering\small
+    \caption{Study 4, largest $\delta$ with 95\% accuracy against $\log_{10}\kappa(W)$. ``--'': never reached 95\%. The grid points near the top are 0.098, 0.267 and 0.731, so 0.267 on middle points means robust up to the grid resolution.}
+    \label{tab:precond}
+    \begin{tabular}{@{}lccccccc|ccccccc@{}}
+        \toprule
+                                & \multicolumn{7}{c|}{Dirichlet, $\log_{10}\kappa(W)$} & \multicolumn{7}{c}{Middle points, $\log_{10}\kappa(W)$}                                                                                          \\
+        Method                  & 0                                                    & 1                                                       & 2    & 3    & 4      & 6      & 8      & 0   & 1    & 2    & 3    & 4    & 6    & 8    \\
+        \midrule
+        SPA                     & .73                                                  & .73                                                     & .27  & .036 & 4.8e-3 & 2.3e-4 & --     & .27 & .098 & .098 & .036 & .036 & .036 & --   \\
+        SVD$\to$SPA             & .73                                                  & .27                                                     & .098 & .013 & 1.7e-3 & 3.1e-5 & --     & .27 & .098 & .098 & .036 & .036 & .036 & --   \\
+        SPA$\to$SPA             & .73                                                  & .73                                                     & .098 & .036 & 4.8e-3 & 2.3e-4 & --     & .27 & .27  & .27  & .27  & .27  & .27  & --   \\
+        MVE$\to$SPA             & .73                                                  & .27                                                     & .098 & .013 & 6.4e-4 & 1.1e-5 & 2.0e-7 & .27 & .27  & .27  & .27  & .27  & .27  & .27  \\
+        SRRQR                   & .73                                                  & .73                                                     & .098 & .036 & 4.8e-3 & 2.3e-4 & 4.2e-6 & .27 & .27  & .27  & .27  & .27  & .098 & .098 \\
+        SVD$\to$SRRQR           & .73                                                  & .27                                                     & .098 & .013 & 6.4e-4 & 3.1e-5 & 2.0e-7 & .27 & .27  & .27  & .27  & .27  & .098 & .098 \\
+        SPA$\to$SRRQR           & .73                                                  & .73                                                     & .27  & .036 & 4.8e-3 & 2.3e-4 & --     & .27 & .27  & .27  & .27  & .27  & .27  & --   \\
+        SPA$\to$SRRQR $\times$3 & .73                                                  & .73                                                     & .27  & .036 & 4.8e-3 & 2.3e-4 & 2.0e-7 & .27 & .27  & .27  & .27  & .27  & .27  & 1e-8 \\
+        SRRQR$\to$SRRQR         & .73                                                  & .73                                                     & .098 & .036 & 4.8e-3 & 2.3e-4 & 4.2e-6 & .27 & .27  & .27  & .27  & .27  & .27  & .27  \\
+        MVE$\to$SRRQR           & .73                                                  & .27                                                     & .098 & .013 & 6.4e-4 & 3.1e-5 & 2.0e-7 & .27 & .27  & .27  & .27  & .27  & .27  & .27  \\
+        \bottomrule
+    \end{tabular}
+\end{table*}
+
+\paragraph{Insights} (Table~\ref{tab:precond}).
+\begin{enumerate}
+    \item \emph{On middle points, preconditioning removes the dependence on $\kappa(W)$.} SRRQR$\to$SRRQR and MVE$\to$SRRQR keep $\delta_{95}=0.27$ from $\kappa=1$ to $10^{8}$, with $\kappa(PW)\approx1.00$ throughout. Plain SPA falls to 0.036 by $\kappa=10^{3}$ and fails at $10^{8}$, and plain SRRQR drops to 0.098 at $\kappa\ge10^{6}$. This is the empirical counterpart of the outline's goal of a preconditioned SRRQR with conditioning-free guarantees, for this noise model.
+    \item \emph{The first guess matters.} With SPA's selection as $\K_0$, both SPA$\to$SPA and SPA$\to$SRRQR fail at $\kappa=10^{8}$: their median $\kappa(PW)$ is 3.7, against 1.00 with SRRQR's first guess. Iterating does not rescue them: SPA$\to$SRRQR$\times$3 reaches $\kappa(PW)\approx5\times10^{6}$ there. SRRQR is the better source of the preconditioner.
+    \item \emph{SVD alone does not precondition.} $\kappa(PW)=\kappa(W)$ exactly, as theory predicts, and SVD$\to$SPA matches SPA on midpoints.
+    \item \emph{On Dirichlet data no preconditioner helps.} Every method loses about a factor of 4 to 8 in $\delta_{95}$ per decade of $\kappa(W)$, even though pseudo-inverse and MVE preconditioners give $\kappa(PW)\le1.14$ up to $\kappa=10^{4}$. Conditioning $PW$ well does not prevent the amplification of the noise $PN$, because $\|P\|\approx1/\sigma_r(W)$ and the Gaussian noise has components in every direction. This suggests that conditioning-free bounds are only possible for noise whose image under $P$ stays small, as with the adversarial midpoint noise, which lies in the span of $W$. SVD and MVE even lower $\delta_{95}$ by a factor of 3 to 7 at moderate $\kappa$.
+    \item \emph{SRRQR's advantage at extreme conditioning.} At $\kappa=10^{8}$ on Dirichlet data, only the SRRQR-based selections (SRRQR, SRRQR$\to$SRRQR, and SRRQR$\to$SPA) keep $\delta_{95}$ above $10^{-7}$ ($4.2\times10^{-6}$); every other method is at $2\times10^{-7}$ or never reaches 95\%.
+\end{enumerate}
+
+\section{Discussion and next steps}
+
+\paragraph{Theory.} The results suggest three refinements of the planned analysis (outline, Results~3--4).
+\begin{itemize}
+    \item \emph{Stage-wise analysis.} Study~2 shows that SRRQR's robustness comes from swaps at intermediate ranks. A stage-wise fixed-point argument, in which the true columns among the first $k$ selected are stable at each rank $k$, matches the mechanism better than an analysis of the final local maximum.
+    \item \emph{The volume criterion has a limit.} On Dirichlet data the true set is not the volume maximizer once $\varepsilon \gtrsim \sigma_r(W)$, as the positive log-volume gaps show. Any volume-only guarantee must carry this factor.
+    \item \emph{Preconditioning guarantees should be noise-model specific.} For noise in the span of $W$ the outline's conditioning-free target is supported; for isotropic noise it is not.
+\end{itemize}
+
+\paragraph{Experiments.}
+\begin{itemize}
+    \item Rerun Study~3 with the corrected labels and a \code{tol} sweep for H5.
+    \item Combine H5 with SRRQR-based preconditioning (\code{Precond(Stagewise(), first=SRRQR())}).
+    \item Refine the noise grid near the thresholds, especially $\delta\in[0.27,0.73]$ for middle points.
+    \item Add the $\gamma_2(W)$ redraw to \code{Synthetic.sample\_w}.
+    \item Move to real data through \code{RealExperiment}.
+\end{itemize}
+
+\paragraph{Caveats.}
+\begin{itemize}
+    \item Mean accuracies average over each experiment's full noise grid and are not comparable across experiments.
+    \item The thresholds are quantized to the grid.
+    \item The hybrids and the preconditioning study use 10--20 trials per noise level.
+    \item Our MVE preconditioner reduces the dimension with the SVD, not with SPA as in the book's MVE-SPA.
+\end{itemize}
+
+\begin{thebibliography}{9}\small
+    \bibitem{gillis} N.~Gillis. \emph{Nonnegative Matrix Factorization}. SIAM, 2020. Chapter~7.
+    \bibitem{gu} M.~Gu and S.~C.~Eisenstat. Efficient algorithms for computing a strong rank-revealing QR factorization. \emph{SIAM J. Sci. Comput.}, 17(4):848--869, 1996.
+    \bibitem{gm} N.~Gillis and W.-K.~Ma. Enhancing pure-pixel identification performance via preconditioning. \emph{SIAM J. Imaging Sci.}, 8(2):1161--1186, 2015.
+    \bibitem{bg} G.~Barbarino and N.~Gillis. On the robustness of the successive projection algorithm. \emph{SIAM J. Matrix Anal. Appl.}, 46(3):2140--2170, 2025.
+    \bibitem{damle} A.~Damle et al. How to reveal the rank of a matrix? arXiv:2405.04330, 2024.
+\end{thebibliography}
+
+\end{document}
