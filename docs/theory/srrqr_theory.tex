@@ -1,0 +1,349 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array,tabularx}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{conjecture}[theorem]{Conjecture}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{assumption}{Assumption}
+\newtheorem{example}[theorem]{Example}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+\newcommand{\K}{\mathcal{K}}
+\newcommand{\Ks}{\mathcal{K}^*}
+\newcommand{\vol}{\operatorname{vol}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\R}{\mathbb{R}}
+\DeclareMathOperator{\conv}{conv}
+\DeclareMathOperator{\range}{range}
+
+\title{Strong Rank-Revealing QR for Separable NMF:\\ Identifiability, Robustness, Preconditioning and Hybrids}
+\author{Theoretical framework, draft}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We formalize strong rank-revealing QR (SRRQR) as a column-selection method for near-separable NMF and state results that explain the four computational studies of the companion report. Exact results:
+(i)~without noise, the true index set is the unique maximum-volume set, and every other set loses at least $\tfrac12\log(1/\beta)$ in log-volume;
+(ii)~SRRQR with best-swap pivoting recovers it for every threshold $f\ge1$, every swap schedule and every swap budget;
+(iii)~a local volume maximum with a single wrong column always admits an improving swap, but local maxima with several wrong columns exist, which explains why swaps only at the final rank stall;
+(iv)~the true set remains a swap fixed point under noise $\varepsilon \lesssim (f-\beta)\sigma_r(W)$, and stops being one once the noise outside $\range(W)$ exceeds about $\sqrt r\,\sigma_r(W)$;
+(v)~for noise acting on the abundances, $N = WE$, pseudo-inverse and minimum-volume-ellipsoid preconditioning make the problem independent of $W$;
+(vi)~for noise along the weakest singular direction, every linear preconditioner amplifies the relative noise by $\kappa(W)/\kappa(PW)$.
+We also prove termination and noiseless exactness for the rank-by-rank SNPA--SRRQR hybrid, and list conjectures for the remaining robustness claims together with experiments that test them.
+\end{abstract}
+
+\section{Setting}
+
+\begin{assumption}\label{ass:model}
+$\tilde X = X + N \in \R^{m\times n}$, $X = WH$, $W = X(:,\Ks)\in\R^{m\times r}$ with $\operatorname{rank}W = r \le m$, and $H = [I_r, H']\Pi$ with $H'\ge0$, $H'^\top e\le e$. Let
+\[
+\beta := \max_{i,j} H'_{ij} < 1, \qquad \varepsilon := \max_j \|N(:,j)\|_2 .
+\]
+\end{assumption}
+
+$\beta<1$ means no mixed column is a copy of a vertex. Dirichlet data with $\theta = 0.5$ and $r = 20$ have $\beta \approx 0.8$; middle-point data have $\beta = \tfrac12$. For $A\in\R^{m\times k}$ of full column rank, $\vol(A) = \det(A^\top A)^{1/2}$, $A^+$ is the pseudo-inverse, and $P_A^\perp = I - AA^+$.
+
+\begin{definition}[Swap ratio]\label{def:ratio}
+For a selected set $\K$ with $A = \tilde X(:,\K)$, a position $i$ and a column $x$,
+\[
+\rho_i(x) := \frac{\vol(A \text{ with column } i \text{ replaced by } x)}{\vol(A)} .
+\]
+$\K$ is an \emph{$f$-local maximum} if $\rho_i(\tilde x_j)\le f$ for all $i$ and all $j\notin\K$.
+\end{definition}
+
+\paragraph{The algorithm.} SRRQR (Gu and Eisenstat, Algorithm~4; \code{strong\_rrqr} in \code{sepnmf/qr.py}) alternates greedy pivoting, which adds the column with the largest $\|P_A^\perp \tilde x_j\|$ (this is QRCP, the same as SPA), with swaps that have $\rho>f$. Three settings control the swaps:
+\begin{itemize}
+\item \code{swap\_at}: every rank $k\le r$ (\code{"all"}) or only $k=r$ (\code{"final"});
+\item \code{pick}: the largest ratio (\code{"best"}), or the first or a random ratio $>f$;
+\item \code{max\_swaps}: a budget on the total number of swaps.
+\end{itemize}
+
+\section{Swap-ratio calculus}
+
+\begin{lemma}[Swap formula]\label{lem:ratio}
+Write $x = Ac + s$ with $c = A^+x$ and $s = P_A^\perp x$, and let $\alpha_i = \|e_i^\top A^+\|_2$. Then
+\[
+\rho_i(x) = \sqrt{c_i^2 + \alpha_i^2\|s\|_2^2} = \|M_i x\|_2, \qquad M_i = \begin{bmatrix} e_i^\top A^+ \\ \alpha_i P_A^\perp\end{bmatrix}.
+\]
+\end{lemma}
+
+\begin{proof}
+Let $E$ be $I$ with column $i$ replaced by $c$. Then $A' = AE + s e_i^\top$ and $A^\top s = 0$, so $A'^\top A' = E^\top G E + \|s\|^2 e_ie_i^\top$ with $G = A^\top A$. Assume first $c_i \ne 0$. Then $\det E = c_i$ and $E^{-\top}e_i = e_i/c_i$. The matrix determinant lemma gives
+\[
+\det(A'^\top A') = c_i^2 \det G\,\bigl(1 + \|s\|^2 (G^{-1})_{ii}/c_i^2\bigr).
+\]
+Since $(G^{-1})_{ii} = \|e_i^\top A^+\|^2$, the formula follows. The case $c_i = 0$ follows by continuity. The second form holds because the two blocks of $M_i x$ are $c_i$ and $\alpha_i s$.
+\end{proof}
+
+This is the quantity computed by \code{swap\_ratios} in \code{sepnmf/hybrid.py}. We checked it against brute-force determinants (maximum difference $10^{-14}$).
+
+\begin{lemma}[Dominance by vertices]\label{lem:convex}
+Without noise, let the selected columns be distinct vertices, $A = W(:,S)$. For any data column $x = Wh$ with $h\ge0$ and $e^\top h\le1$,
+\[
+\rho_i(x) > 1 \;\Longrightarrow\; \rho_i(x) \le \max_{l\notin S}\rho_i(w_l).
+\]
+\end{lemma}
+
+\begin{proof}
+By Lemma~\ref{lem:ratio}, $\rho_i = \|M_i\,\cdot\,\|$ is a seminorm, so $\rho_i(x) \le \sum_l h_l\rho_i(w_l)$. For a selected vertex $w_l = Ae_p$, we have $c = e_p$ and $s = 0$, so $\rho_i(w_l)\in\{0,1\}$. Since $\sum_l h_l \le 1$, it follows that $\rho_i(x) \le \max\{1, \max_{l\notin S}\rho_i(w_l)\}$.
+\end{proof}
+
+The same argument shows that the greedy pivot $\|P_A^\perp x\|$ is maximized at an unselected vertex (Gillis, Theorem~7.9).
+
+\section{Identifiability (noiseless)}
+
+\begin{theorem}[Maximum volume identifies $\Ks$]\label{thm:maxvol}
+Let $N = 0$. For any $\K$ with $|\K| = r$, $X(:,\K) = WB$, where the columns of $B = H(:,\K)$ lie in the capped simplex, and $\vol X(:,\K) = |\det B|\vol W$. If $\K$ contains $t \ge 1$ non-vertex columns, then
+\[
+\log\vol X(:,\K) - \log\vol W \;\le\; \tfrac{t}{2}\log\beta \;<\; 0 .
+\]
+Hence $\Ks$ is the unique maximizer.
+\end{theorem}
+
+\begin{proof}
+By Hadamard's inequality, $|\det B| \le \prod_j\|b_j\|_2$. A vertex column has $\|b_j\|_2 = 1$. A mixed column has $\|b_j\|_2^2 \le \max_k b_{kj}\sum_k b_{kj} \le \beta$.
+\end{proof}
+
+\begin{remark}
+This is the \code{logvol\_gap} metric. Without noise, every wrong set has a gap of at most $\tfrac12\log\beta$ (sampled check: worst gap $-0.96 \le -0.11$ for $\beta = 0.81$). The positive gaps measured on Dirichlet data (about $+1.4$) can therefore only come from noise (Section~\ref{sec:robust}).
+\end{remark}
+
+\begin{theorem}[Exact recovery by SRRQR]\label{thm:exact}
+Let $N = 0$ and assume no ties among the pivots and swap ratios. Then SRRQR with \code{pick="best"} returns $\Ks$, for every $f\ge1$ (including $f = \infty$, i.e.\ QRCP), with \code{swap\_at} equal to \code{"all"} or \code{"final"}, and for every swap budget.
+\end{theorem}
+
+\begin{proof}
+We show by induction that the selected columns are always distinct vertices.
+\begin{itemize}
+\item \emph{Greedy step.} For a set $S$ of vertices with $|S| < r$, the residual $\|P^\perp x\|$ is convex, vanishes on $W(:,S)$, and is positive on the other vertices because $\operatorname{rank}W = r$. Its maximum over the data is therefore an unselected vertex.
+\item \emph{Swap step.} A swap is made only if the maximal ratio exceeds $f\ge1$. By Lemma~\ref{lem:convex}, a mixed column with ratio $>1$ is dominated by an unselected vertex at the same position, so the maximizer is a vertex.
+\end{itemize}
+Each swap multiplies the current volume by more than $f \ge 1$, so no set repeats and the swaps terminate. At rank $r$ the set consists of $r$ distinct vertices, which is $\Ks$.
+\end{proof}
+
+\begin{remark}
+With \code{pick="first"} or \code{"random"}, a mixed column with $1 < \rho \le f_{\text{vertex}}$ may be swapped in, so Theorem~\ref{thm:exact} does not apply. This matches the swap study: these picks reach the same final accuracy, but make about twice as many bad swaps.
+\end{remark}
+
+\begin{proposition}[Local maxima with wrong columns]\label{prop:localmax}
+Let $N = 0$, let $\K$ be full rank and contain $t\ge1$ mixed columns, and let $M\in\R^{t\times t}$ be $B$ restricted to the rows of the $t$ missing vertices and to the mixed columns. Then the swap ratios that bring a missing vertex in for a mixed column are the entries of $M^{-1}$, and
+\[
+\max_{l,k}\, |(M^{-1})_{lk}| \;\ge\; \frac{1}{\sqrt{t\beta}} .
+\]
+In particular:
+\begin{itemize}
+\item for $t = 1$ the improving swap has ratio $1/B_{kl} \ge 1/\beta > 1$, so no $f$-local maximum with $f < 1/\beta$ has exactly one wrong column;
+\item for $t \ge 2$ the bound can fall below 1.
+\end{itemize}
+\end{proposition}
+
+\begin{proof}
+Order the rows and columns so that $B = \begin{bmatrix} I & Y\\ 0 & M\end{bmatrix}$. Then $B^{-1}$ has $M^{-1}$ as its lower-right block, and for $x = w_k$ we have $s = 0$ and $c = B^{-1}e_k$. The columns of $M$ have $\|\cdot\|_2^2\le\beta$, so $|\det M| \le \beta^{t/2}$. Hadamard's inequality applied to the rows of $M^{-1}$ gives $(\sqrt t\,\mu)^t \ge |\det M^{-1}| \ge \beta^{-t/2}$, where $\mu$ is the largest entry of $M^{-1}$ in absolute value.
+\end{proof}
+
+\begin{example}[A spurious local maximum]\label{ex:triangle}
+Take $r = 3$ and $\K = \{m_{12}, m_{23}, m_{13}\}$, the three midpoints. Then $B = \tfrac12\begin{bmatrix}1&0&1\\1&1&0\\0&1&1\end{bmatrix}$, $\vol = \tfrac14\vol W$, and $B^{-1}$ has entries $\pm1$. The largest swap ratio is exactly~1, so $\K$ is an $f$-local maximum for every $f \ge 1$, although it contains no true column. This was verified numerically.
+\end{example}
+
+\paragraph{Consequence for swap scheduling.} The final volume landscape has spurious local maxima (Example~\ref{ex:triangle}). A search that starts from a finished greedy set can therefore stall. This is \code{swap\_at="final"}, the same as N-FINDR started from SPA. SRRQR with \code{"all"} never visits such a set without noise, because by Theorem~\ref{thm:exact} its partial sets are always subsets of the true vertices. The swap study shows the same gap empirically (middle points: 0.80 with \code{"all"}, 0.62 with \code{"final"}, 0.49 for QRCP), and a traced instance in which \code{"final"} stayed at QRCP's set with 2 of 5 true columns while \code{"all"} recovered 5 of 5.
+
+\section{Robustness}\label{sec:robust}
+
+\begin{theorem}[$\Ks$ remains a fixed point under noise]\label{thm:fixed}
+Under Assumption~\ref{ass:model}, let $\tilde W = \tilde X(:,\Ks)$ and $s_0 = \sigma_r(W) - \sqrt r\,\varepsilon > 0$. If
+\[
+\varepsilon \;\le\; \frac{(f-\beta)\,\sigma_r(W)}{4 + \sqrt r\,(f-\beta)}, \qquad f > \beta,
+\]
+then $\Ks$ is an $f$-local maximum of the noisy problem.
+\end{theorem}
+
+\begin{proof}
+For a mixed column, $\tilde x_j = \tilde W h_j + g_j$ with $g_j = n_j - N(:,\Ks)h_j$ and $\|g_j\| \le 2\varepsilon$. Hence $c = h_j + \tilde W^+ g_j$ and $s = P^\perp g_j$. Moreover $\sigma_r(\tilde W) \ge \sigma_r(W) - \|N(:,\Ks)\|_2 \ge s_0$, so $\alpha_i \le 1/s_0$. Therefore
+\[
+\rho_i(\tilde x_j) \le |c_i| + \alpha_i\|s\| \le \beta + \frac{4\varepsilon}{s_0} \le f .
+\]
+\end{proof}
+
+This was checked on 200 random instances at the boundary value of $\varepsilon$.
+
+\begin{proposition}[The volume criterion fails beyond about $\sigma_r(W)$]\label{prop:unstable}
+If some mixed column has
+\[
+\|P_{\tilde W}^\perp \tilde x_j\| > f\sqrt r\,\sigma_r(\tilde W),
+\]
+then $\Ks$ is not an $f$-local maximum. The improving swap exchanges a true vertex for a non-vertex and raises the volume by a factor greater than $f$, so the log-volume gap becomes positive.
+\end{proposition}
+
+\begin{proof}
+By Lemma~\ref{lem:ratio}, $\rho_i \ge \alpha_i\|s\|$. Moreover $\max_i\alpha_i \ge \|\tilde W^+\|_F/\sqrt r \ge 1/(\sqrt r\,\sigma_r(\tilde W))$.
+\end{proof}
+
+\paragraph{Interpretation: Dirichlet data.} For isotropic noise, $\|P^\perp n_j\| \approx \varepsilon\sqrt{(m-r)/m}$. Theorem~\ref{thm:fixed} and Proposition~\ref{prop:unstable} together show that the noise level up to which the volume criterion keeps $\Ks$ lies between $c_1(f-\beta)\sigma_r(W)$ and $c_2\sqrt r\,\sigma_r(W)$. It therefore scales like $\sigma_r(W) \propto 1/\kappa(W)$. This explains three observations: the positive log-volume gaps on Dirichlet data, the swap study's finding that swaps do not help there (bad swaps $\ge$ good swaps), and the drop in $\delta_{95}$ by a factor of 4--8 per decade of $\kappa$. The factor $f - \beta$ also formalizes the trade-off in $f$: a larger $f$ keeps $\Ks$ stable under more noise, but leaves more greedy mistakes unrepaired.
+
+\begin{proposition}[Midpoint noise]\label{prop:mid}
+For the middle-point model, $\tilde x_j = x_j + \delta(x_j - \bar w)$ on mixed columns, with the vertices unperturbed. At $\Ks$,
+\[
+\max_{i,j}\rho_i(\tilde x_j) = \frac{1+\delta}{2} - \frac{\delta}{r},
+\]
+so for $r \ge 4$, $\Ks$ is an $f$-local maximum if and only if
+\[
+\delta \le \frac{2f-1}{1-2/r},
+\]
+which equals 1.133 for $f = 1.01$ and $r = 20$. The condition is independent of $W$.
+\end{proposition}
+
+\begin{proof}
+$\tilde x_j = W\bigl((1+\delta)h_j - \tfrac{\delta}{r}e\bigr)$ lies in $\range W$, so $s = 0$ and $c = (1+\delta)h_j - \tfrac{\delta}{r}e$. The entries of $h_j$ are $\tfrac12$ and $0$.
+\end{proof}
+
+The formula was checked numerically to four decimals at $\kappa(W) = 1$ and at $\kappa(W) = 10^6$. Measured accuracy collapses much earlier, at $\delta \approx 0.4$, so on middle points the failure lies in the greedy path, not in the swap test. This motivates both the \code{"all"} schedule and preconditioning.
+
+\begin{corollary}[Final-rank SRRQR inherits SPA's guarantee]
+If QRCP returns $\Ks$ (for example under Gillis, Theorem~7.10, with $\varepsilon$ small enough that the vertex error is below $(1-\beta)\gamma_2(W) - 2\varepsilon$) and the condition of Theorem~\ref{thm:fixed} holds, then SRRQR with \code{swap\_at="final"} returns $\Ks$.
+\end{corollary}
+
+\begin{conjecture}[Stability of the full swap schedule]\label{conj:prefix}
+There exist constants $c, C$ such that, for $\varepsilon \le c\,(f - \beta)\,\sigma_r(W)/\operatorname{poly}(r)$, SRRQR with \code{"all"} and \code{"best"} keeps its partial sets inside $\Ks$ at every rank, and returns $\Ks$. On middle-point data the corresponding threshold improves on SPA's.
+\end{conjecture}
+
+\emph{Proof route.} At rank $k$, compare the best vertex swap with the best mixed swap using Lemma~\ref{lem:convex}, made strict by a margin of $1 - \beta$, and perturb as in Theorem~\ref{thm:fixed}. \emph{Evidence:} \code{"all"} beats \code{"final"} and QRCP in every middle-point setting, and halves the trial-to-trial standard deviation (0.016 against 0.033).
+
+\section{Preconditioning}
+
+\begin{lemma}[Pseudo-inverse preconditioner]\label{lem:pinv}
+Let $\tilde X(:,\K_0) = W(B + E_0)$. Then $P = \tilde X(:,\K_0)^+$ satisfies
+\[
+PW = (B+E_0)^{-1}, \qquad \kappa(PW) = \kappa(B + E_0) .
+\]
+In particular, $\kappa(PW) = 1$ when $\K_0 = \Ks$ and $E_0 = 0$.
+\end{lemma}
+
+\begin{proof}
+$(WG)^+ = G^{-1}W^+$ for $W$ of full column rank and $G$ invertible.
+\end{proof}
+
+\begin{theorem}[Preconditioning removes $W$ under abundance noise]\label{thm:transfer}
+Suppose $N = WE$, i.e.\ the noise acts on the abundances, and let $G = B + E_0$ as in Lemma~\ref{lem:pinv}. Then
+\[
+P\tilde X = G^{-1}(H + E),
+\]
+which is a separable instance with vertices $G^{-1}$ and noise $G^{-1}E$, and contains no $W$. Any guarantee of the inner method in terms of $\kappa(G)$ and $\|E\|$ therefore holds uniformly in $\kappa(W)$.
+\end{theorem}
+
+\begin{proof}
+$P\tilde X = G^{-1}W^+W(H+E)$, and $W^+W = I$.
+\end{proof}
+
+\begin{proposition}[MVE preconditioning is exactly $\kappa$-invariant]\label{prop:mve}
+If $N = WE$, then MVE$\to$SRRQR and MVE$\to$SPA (\code{kind="mve"}) return the same indices for every invertible $W$ with the same $(H, E)$.
+\end{proposition}
+
+\begin{proof}
+$U_r^\top\tilde X = T(H+E)$ with $T = U_r^\top W$ invertible. The minimum-volume centered ellipsoid is equivariant, $A_T = T^{-\top}AT^{-1}$. Writing $A = LL^\top$ and $A_T = L_TL_T^\top$, we get $L_T^\top T = QL^\top$ with $Q$ orthogonal. QRCP and the swap ratios are invariant under orthogonal maps.
+\end{proof}
+
+\emph{Evidence.} In the conditioning sweep, the MVE rows on middle points are identical for every $\kappa(W)$ from $1$ to $10^8$ (accuracy 0.905, exact recovery 0.900). In a direct check, MVE$\to$SRRQR selected the same columns for $\kappa\in\{1, 10^2, 10^4, 10^6\}$. SRRQR$\to$SRRQR is nearly but not exactly flat, because its first guess $\K_0$ depends on $W$; with SPA's first guess it fails at $\kappa = 10^8$, as predicted by $\kappa(PW) = \kappa(B + E_0)$.
+
+\begin{proposition}[Limit of linear preconditioning]\label{prop:limit}
+Let $Wv = \sigma_r(W)u$ with $\|u\| = \|v\| = 1$, and let $n = \varepsilon u$. Then for every $P$ with $PW$ of full rank,
+\[
+\frac{\|Pn\|}{\|PW\|_2} \;\ge\; \frac{\kappa(W)}{\kappa(PW)}\cdot\frac{\varepsilon}{\|W\|_2} .
+\]
+Relative to the scale of the vertices, the noise is amplified by at least $\kappa(W)/\kappa(PW)$.
+\end{proposition}
+
+\begin{proof}
+$Pn = (\varepsilon/\sigma_r(W))\,PWv$ and $\|PWv\| \ge \sigma_r(PW)$.
+\end{proof}
+
+\paragraph{Interpretation: Dirichlet data.} A preconditioner with $\kappa(PW) \approx 1$ amplifies isotropic noise along the weakest direction by about $\kappa(W)$. The effective noise-to-margin ratio is therefore unchanged. This is why no preconditioner improved $\delta_{95}$ on Dirichlet data, although $\kappa(PW) \le 1.14$ up to $\kappa = 10^4$. Together with the necessary condition $\varepsilon < \sigma_r(W)$ for some $W$ (Gillis, Section~7.2.4), it shows that conditioning-free guarantees for preconditioned linear methods are possible for noise of the form $WE$ (Theorem~\ref{thm:transfer}), but not for isotropic noise.
+
+\section{The rank-by-rank hybrid}
+
+\begin{definition}[H5, \code{Stagewise}]
+For $k = 1,\dots,r$:
+\begin{enumerate}
+\item add $p = \arg\max_j d(\tilde x_j)$, where $d(x) = \min_{h\in\Delta}\|x - \tilde X(:,\K)h\|$ is the distance to $\conv(\tilde X(:,\K)\cup\{0\})$ (SNPA's rule);
+\item propose swaps in decreasing $\rho$, and accept a swap with $\rho > f$ under the rule \code{accept}: \code{"volume"}, or \code{"both"}, which additionally requires $F_{\text{new}} \le (1+\tau)F$, where $F(\K) = \min_{H\in\Delta}\|\tilde X - \tilde X(:,\K)H\|_F$.
+\end{enumerate}
+\end{definition}
+
+\begin{theorem}[Termination and noiseless exactness]\label{thm:h5}\leavevmode
+\begin{enumerate}
+\item With the volume rule, each accepted swap raises the log-volume of the partial set by more than $\log f$, so H5 terminates. With the combined rule (\code{"both"}) it terminates because of the swap cap.
+\item If $N = 0$, the fits are solved exactly and there are no ties, then H5 with \code{"volume"} returns $\Ks$.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+For part 2: $d$ is convex and vanishes on the selected vertices, so step 1 adds an unselected vertex. In step 2 the first proposal is the global maximizer of $\rho$, which is a vertex by Lemma~\ref{lem:convex}. Hence the partial sets remain subsets of the true vertices, as in Theorem~\ref{thm:exact}.
+\end{proof}
+
+\begin{remark}[A monotone version of \code{"both"}]
+\code{"both"} has no potential function that increases at every swap. Accepting a swap only if
+\[
+\log\rho - \lambda\log(F_{\text{new}}/F) > \log f
+\]
+makes $\Phi(\K) = \log\vol - \lambda\log F$ increase by more than $\log f$ per swap. This guarantees termination, and $\lambda$ plays the role of $\tau$. With $\lambda = 0$ it is \code{"volume"}; as $\lambda\to\infty$ it approaches \code{"fit"}.
+\end{remark}
+
+\begin{conjecture}[H5 robustness]\label{conj:h5}
+With a suitable $\lambda$ (or $\tau$), H5 recovers $\Ks$ whenever either SNPA's condition (in terms of $\beta(W)$, not $\sigma_r(W)$) or the stage-wise SRRQR condition of Conjecture~\ref{conj:prefix} holds, up to constants.
+\end{conjecture}
+
+\emph{Evidence.} H5 with \code{"both"} is close to the better parent in 3 of 4 settings (0.790 against SNPA's 0.833 on ill-conditioned Dirichlet data; 0.820 against SRRQR's 0.796 on well-conditioned middle points). Fit-only acceptance fails on midpoints, where by Proposition~\ref{prop:mid} and Gillis, Section~7.4.6, the outward midpoints fit the data better. Volume-only acceptance fails on Dirichlet data (Proposition~\ref{prop:unstable}).
+
+\section{Status and validation plan}
+
+\begin{table}[h]
+\centering\small
+\caption{Status of each claim and its empirical support.}
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{1.1cm}X@{}}
+\toprule
+Claim & Status & Evidence \\
+\midrule
+Max volume identifies $\Ks$ (Thm~\ref{thm:maxvol}) & proved & noiseless recovery tests; gap bound sampled \\
+SRRQR exact, any $f$ (Thm~\ref{thm:exact}) & proved & all methods exact at $\delta = 0$ \\
+Spurious local maxima (Prop~\ref{prop:localmax}, Ex.~\ref{ex:triangle}) & proved & \code{"final"} stalls at QRCP's set \\
+Noisy fixed point (Thm~\ref{thm:fixed}) & proved & 200 instances at the boundary \\
+Volume failure at about $\sigma_r$ (Prop~\ref{prop:unstable}) & proved & positive \code{logvol\_gap}; $\delta_{95}\propto\kappa^{-0.6\text{ to }-0.9}$ \\
+Midpoint fixed point $\delta \le 1.13$ (Prop~\ref{prop:mid}) & proved & exact match at $\kappa = 1$ and $10^6$ \\
+$W$-free preconditioning (Thm~\ref{thm:transfer}, Prop~\ref{prop:mve}) & proved & flat $\delta_{95}$ on midpoints; identical MVE rows \\
+Linear preconditioning limit (Prop~\ref{prop:limit}) & proved & no improvement on Dirichlet data \\
+Full-schedule stability (Conj.~\ref{conj:prefix}) & open & \code{"all"} $>$ \code{"final"}; lower std \\
+H5 robustness (Conj.~\ref{conj:h5}) & open & H5 near the better parent in 3 of 4 settings \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Experiments that test the theory.}
+\begin{enumerate}
+\item \emph{Oracle start.} Initialize at $\Ks$ and record whether swaps leave it. This measures the fixed-point thresholds of Theorem~\ref{thm:fixed} and Proposition~\ref{prop:mid} directly, without the greedy path.
+\item \emph{Abundance noise for Dirichlet data.} Add $N = WE$ with $E$ Gaussian on $H$ to \code{Synthetic}. Theorem~\ref{thm:transfer} predicts a flat $\delta_{95}$ in $\kappa$ for SRRQR$\to$SRRQR and MVE$\to$SRRQR, which would separate the role of the noise model from the role of the mixing distribution.
+\item \emph{Predicted against measured thresholds.} Plot $(f-\beta)\sigma_r(W)$ and $\sqrt r\,\sigma_r(W)$ against $\delta_{95}$ across the $\kappa$ sweep.
+\item \emph{H5 with the monotone rule.} Sweep $\lambda$, and report $\delta_{95}$ in all four settings.
+\end{enumerate}
+
+\begin{thebibliography}{9}\small
+\bibitem{gillis} N.~Gillis. \emph{Nonnegative Matrix Factorization}. SIAM, 2020. Chapter~7.
+\bibitem{gu} M.~Gu and S.~C.~Eisenstat. Efficient algorithms for computing a strong rank-revealing QR factorization. \emph{SIAM J. Sci. Comput.}, 17(4):848--869, 1996.
+\bibitem{gv} N.~Gillis and S.~A.~Vavasis. Fast and robust recursive algorithms for separable nonnegative matrix factorization. \emph{IEEE TPAMI}, 36(4):698--714, 2014.
+\bibitem{gm} N.~Gillis and W.-K.~Ma. Enhancing pure-pixel identification performance via preconditioning. \emph{SIAM J. Imaging Sci.}, 8(2):1161--1186, 2015.
+\bibitem{bg} G.~Barbarino and N.~Gillis. On the robustness of the successive projection algorithm. \emph{SIAM J. Matrix Anal. Appl.}, 46(3):2140--2170, 2025.
+\bibitem{is} I.~C.~F.~Ipsen and A.~K.~Saibaba. Revisiting column subset selection through the lens of submodularity. arXiv:2607.13823, 2026.
+\end{thebibliography}
+
+\end{document}

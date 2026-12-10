@@ -2,9 +2,6 @@
 
 Port of Dirk Toewe's srrqr_l2r (2019), stopped at a target rank r with a tunable threshold f.
 """
-
-from __future__ import annotations
-
 import numpy as np
 import numpy.linalg as la
 
@@ -25,7 +22,7 @@ def strong_rrqr(
 
     swap_at: "all" swaps at every rank k <= r (Gu-Eisenstat), "final" only at k = r.
     pick:    "best" largest volume ratio, "first" first column with a ratio > f,
-             "random" uniform among all swaps with a ratio > f.
+            "random" uniform among all swaps with a ratio > f.
     trace:   if a list is given, one dict per swap is appended (k, ratio, logvol, col_in, col_out).
     """
     if not f >= 1:
